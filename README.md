@@ -726,6 +726,69 @@ ping -c 2 8.8.8.8
 
 ---
 
+## Soal 10 – Memperbaiki Koneksi NAT pada Cage
+
+### Permasalahan
+Unit-01, Unit-02, dan Unit-00 pada jaringan Cage tidak dapat mengakses internet melalui `8.8.8.8`. Sementara itu, koneksi dari Cage menuju Lilith tetap berjalan normal dan jaringan Intel tidak mengalami gangguan.
+
+Permasalahan diperbaiki dengan memastikan konfigurasi IP forwarding pada Misato dan Gendou berjalan dengan benar serta aturan NAT pada Gendou dapat menerjemahkan alamat sumber dari jaringan internal.
+
+### Penyelesaian
+**1. Misato**
+
+File konfigurasi: `/root/soal_10.sh`
+
+Konfigurasi pada Misato memastikan IP forwarding aktif dan default route mengarah ke Gendou melalui `10.72.4.149`.
+
+**2. Gendou**
+
+File konfigurasi: `/root/soal_10.sh`
+
+Konfigurasi pada Gendou mengaktifkan IP forwarding, mengatur aturan MASQUERADE untuk jaringan `10.72.0.0/16` melalui interface `eth0`, serta mengatur aturan INPUT dan FORWARD agar lalu lintas jaringan dapat diteruskan.
+
+Aturan NAT yang digunakan:
+
+```bash
+iptables -t nat -A POSTROUTING -s 10.72.0.0/16 -o eth0 -j MASQUERADE
+```
+
+### Pengujian
+
+Pengujian dilakukan dengan memastikan IP forwarding aktif pada Misato dan Gendou, memeriksa aturan NAT pada Gendou, serta melakukan ping dari Unit-01.
+
+```bash
+# Pada Misato
+sysctl net.ipv4.ip_forward
+iptables -L FORWARD -n -v
+
+# Pada Gendou
+sysctl net.ipv4.ip_forward
+iptables -t nat -L POSTROUTING -n -v
+iptables -L FORWARD -n -v
+
+# Pada Unit-01
+ping -c 4 10.72.4.65
+ping -c 4 10.72.4.149
+ping -c 4 8.8.8.8
+```
+
+Hasil pengujian menunjukkan Unit-01 berhasil melakukan ping ke gateway Misato (`10.72.4.65`), Gendou (`10.72.4.149`), dan `8.8.8.8` dengan tingkat kehilangan paket 0%.
+
+Peningkatan counter pada aturan MASQUERADE di Gendou setelah pengujian menunjukkan bahwa lalu lintas dari Unit-01 melewati aturan NAT tersebut. Dengan demikian, penerjemahan alamat sumber dilakukan pada router **Gendou**, bukan Misato.
+
+**Bukti:**
+
+<img width="1600" height="946" alt="10_Gendou(1)" src="https://github.com/user-attachments/assets/212564cf-8685-4b96-82e0-8bed8cae7e27" />
+
+<img width="1600" height="952" alt="10_gendou(2)" src="https://github.com/user-attachments/assets/afc3b0a8-fcdf-4536-af7b-2ae35266a70f" />
+
+<img width="1600" height="952" alt="10_gendou(2)" src="https://github.com/user-attachments/assets/14c4e88c-3aca-4954-952e-05d53315cacc" />
+
+<img width="1600" height="976" alt="10_minato(1)" src="https://github.com/user-attachments/assets/fc373784-5d59-48db-9e62-cfabbc836995" />
+
+<img width="1600" height="996" alt="10_Minato" src="https://github.com/user-attachments/assets/75d44d2c-bc50-48a5-bcfd-03d40745818b" />
+
+
 ## Soal 11 – Magi-Casper tidak bisa di-ping
 
 Magi-Casper dibuat tidak membalas ping, sementara layanan TCP port 5000 tetap dapat diakses. Aturan yang dipasang pada Casper:
@@ -802,3 +865,506 @@ done
 ```
 
 ![Pengujian gabungan setelah reload](dokumentasi/JARKOM5_07_08_11_semua-setelah-reload.png)
+
+# Soal 12 – Firewall pada Magi-Casper
+
+### Permasalahan
+Magi-Casper perlu menerapkan aturan firewall untuk membatasi akses masuk. Paket ICMP Echo Request harus diblokir, tetapi koneksi yang sudah terbentuk dan layanan TCP port 5000 tetap diperbolehkan.
+
+### Penyelesaian
+File konfigurasi: `/root/soal_12.sh`
+
+Konfigurasi firewall dilakukan dengan mengatur kebijakan default INPUT dan FORWARD menjadi DROP, sedangkan OUTPUT menjadi ACCEPT.
+
+Aturan yang diterapkan meliputi:
+* Mengizinkan koneksi loopback.
+* Memblokir ICMP Echo Request.
+* Mengizinkan koneksi dengan status ESTABLISHED dan RELATED.
+* Mengizinkan koneksi TCP pada port 5000.
+* Mengatur DNS menggunakan `8.8.8.8`.
+* Mengatur default route menuju `10.72.4.57` melalui `eth0`.
+
+Script dijalankan secara otomatis melalui konfigurasi `/etc/network/interfaces`.
+
+### Pengujian
+
+```bash
+# Pada Magi-Casper
+iptables -S
+ping -c 2 8.8.8.8
+apt-get update
+cat /root/casper_5000.log
+
+# Pada Unit-00
+echo "tes dari Unit-00" | nc.traditional -w 3 -q 1 10.72.4.58 5000
+echo "exit=$?"
+
+# Pada Balthasar
+ping -c 2 10.72.4.58
+```
+
+Pengujian dilakukan untuk memastikan aturan firewall berjalan sesuai konfigurasi, layanan TCP port 5000 dapat diakses, dan ICMP Echo Request menuju Casper diblokir.
+
+**Bukti:**
+
+<img width="1600" height="931" alt="12_casper  100% packet loss" src="https://github.com/user-attachments/assets/91a70871-211b-4fb9-9578-25372b815477" />
+
+<img width="1600" height="1000" alt="12_unit 00   exit =1 dan exit =0" src="https://github.com/user-attachments/assets/98a93329-c3a6-4cd2-a962-900b9090d942" />
+
+
+---
+
+# Soal 13 – Pembatasan Akses Port pada Magi-Balthasar
+
+### Permasalahan
+Magi-Balthasar perlu membatasi akses terhadap layanan TCP port 5000 dan 5001. Hanya perangkat yang telah ditentukan yang diperbolehkan mengakses kedua port tersebut, sedangkan perangkat lain harus ditolak.
+
+### Penyelesaian
+File konfigurasi: `/root/balthasar.sh`
+
+Konfigurasi dilakukan dengan mengizinkan akses TCP port 5000 dan 5001 hanya dari alamat IP yang telah ditentukan, yaitu:
+* Magi-Casper (`10.72.4.58`)
+* Unit-01 (`10.72.4.66`)
+* Unit-02 (`10.72.4.67`)
+* Unit-00 (`10.72.4.68`)
+* Sachiel (`10.72.3.130`)
+
+Koneksi dari alamat IP lain menuju kedua port tersebut akan ditolak menggunakan target REJECT dengan opsi `tcp-reset`.
+
+Selain itu, layanan TCP pada port 5000 dan 5001 dijalankan menggunakan Netcat agar dapat menerima koneksi masuk.
+
+### Pengujian
+
+```bash
+# Pada Unit-01
+nc -vz 10.72.4.59 5000
+nc -vz 10.72.4.59 5001
+
+# Pada Lilith
+nc -vz 10.72.4.59 5000
+nc -vz 10.72.4.59 5001
+
+# Pada Melchior
+nc -vz 10.72.4.59 5000
+nc -vz 10.72.4.59 5001
+
+# Pada Balthasar
+ping -c 4 8.8.8.8
+```
+
+Pengujian dilakukan untuk memastikan perangkat yang diizinkan dapat mengakses port 5000 dan 5001, sedangkan perangkat yang tidak termasuk dalam daftar akses mendapatkan penolakan koneksi.
+
+**Bukti:**
+
+<img width="959" height="562" alt="13_Baltashar" src="https://github.com/user-attachments/assets/1effcdb6-c241-410b-b5c9-60cc66104ddd" />
+
+<img width="959" height="449" alt="13_Baltashar(1)" src="https://github.com/user-attachments/assets/1e6b03e7-3120-4664-bc30-6060d3142755" />
+
+<img width="881" height="265" alt="13_lilith" src="https://github.com/user-attachments/assets/88345318-0ad8-4257-ad91-d76441fd40da" />
+
+<img width="959" height="287" alt="13_Melchior" src="https://github.com/user-attachments/assets/f647b631-7757-4f8f-ac10-718eb77847c9" />
+
+<img width="716" height="167" alt="13_Unit01" src="https://github.com/user-attachments/assets/07d2e1ba-3759-4c43-b081-252f6b466b08" />
+
+---
+
+# Soal 14 – Pengaturan Akses Berdasarkan Waktu pada Pen-Pen
+
+### Permasalahan
+Pen-Pen perlu menerapkan pembatasan akses berdasarkan alamat IP dan jadwal waktu tertentu. Perangkat pilot dan staf memiliki jadwal akses yang berbeda, sedangkan perangkat dummy tidak diperbolehkan melakukan akses ICMP maupun TCP port 80.
+
+### Penyelesaian
+File konfigurasi: `/root/penpen.sh`
+
+Konfigurasi dilakukan dengan membagi perangkat ke dalam tiga kelompok:
+
+**1. Pilot**
+* Unit-01 (`10.72.4.66`)
+* Unit-02 (`10.72.4.67`)
+* Unit-00 (`10.72.4.68`)
+* Sachiel (`10.72.3.130`)
+
+Pilot diperbolehkan mengakses ICMP dan TCP port 80 pada pukul 01.00–09.00 UTC setiap Senin–Jumat.
+
+**2. Staf**
+* Lilith (`10.72.4.74`)
+* Perangkat staf (`10.72.4.75`)
+
+Staf diperbolehkan mengakses ICMP dan TCP port 80 pada pukul 10.00–16.00 UTC.
+
+**3. Dummy**
+* `10.72.4.51`
+* `10.72.4.50`
+* Spy (`10.72.4.102`)
+
+Seluruh perangkat dummy selalu ditolak untuk akses ICMP dan TCP port 80.
+
+Pengaturan waktu dilakukan menggunakan modul `time` pada iptables.
+
+### Pengujian
+
+```bash
+# Pada Pen-Pen
+iptables -S
+
+# Pengujian akses dari perangkat pilot dan staf
+ping -c 4 10.72.3.194
+nc -vz 10.72.3.194 80
+
+# Pengujian akses dari perangkat dummy
+ping -c 4 10.72.3.194
+nc -vz 10.72.3.194 80
+
+# Pengecekan waktu UTC
+date -u
+```
+
+Pengujian dilakukan dengan menyesuaikan waktu pengujian terhadap jadwal masing-masing kelompok. Aturan firewall juga diperiksa untuk memastikan perangkat dummy tetap diblokir.
+
+**Bukti:**
+
+<img width="956" height="565" alt="14_pen pen" src="https://github.com/user-attachments/assets/585c918b-567f-4972-a7ff-83862aaeda6d" />
+
+<img width="959" height="566" alt="14_Spy, Lilith, Unit 01" src="https://github.com/user-attachments/assets/75391826-3679-4f95-b1c6-5d267eb5577a" />
+
+<img width="959" height="570" alt="14_Spy,Lilith, unit01" src="https://github.com/user-attachments/assets/68befc62-6a5f-41f6-a9f7-0b88fa668a1b" />
+
+---
+
+# Soal 15 – Pembatasan ICMP pada Tokyo3-Core
+
+### Permasalahan
+Tokyo3-Core perlu membatasi jumlah paket ICMP Echo Request yang diterima agar tidak mengalami gangguan akibat pengiriman paket ping secara berlebihan.
+
+### Penyelesaian
+File konfigurasi: `/root/tokyo3-core.sh`
+
+Pembatasan dilakukan menggunakan modul `limit` pada iptables dengan konfigurasi:
+
+```bash
+iptables -A INPUT -p icmp --icmp-type echo-request -m limit --limit 5/sec --limit-burst 5 -j ACCEPT
+iptables -A INPUT -p icmp --icmp-type echo-request -j DROP
+```
+
+Aturan tersebut mengizinkan maksimal rata-rata 5 paket ICMP per detik dengan burst awal sebanyak 5 paket. Paket yang melebihi batas akan dijatuhkan.
+
+### Pengujian
+
+```bash
+# Pada Lilith
+ping -i 0.1 -c 50 10.72.4.106
+
+# Pada Tokyo3-Core
+iptables -L INPUT -n -v
+ping -i 0.1 -c 15 8.8.8.8
+
+# Pengujian ping normal dari Lilith
+ping -i 3 -c 5 10.72.4.106
+```
+
+Pengujian dilakukan dengan mengirimkan paket ICMP secara cepat dari Lilith untuk melihat penerapan pembatasan. Counter iptables diperiksa untuk memastikan paket yang melebihi batas masuk ke aturan DROP.
+
+**Bukti:**
+
+<img width="955" height="563" alt="15_Lilith (40%packet loss) dan tokyo3-core " src="https://github.com/user-attachments/assets/de65e04a-6108-438d-b1df-8e1c842b3260" />
+
+---
+
+# Soal 16 – Proteksi Port dan Deteksi Pemindaian pada Tokyo3-Core
+
+### Permasalahan
+Tokyo3-Core perlu mempertahankan pembatasan ICMP dari soal sebelumnya sekaligus melakukan proteksi terhadap akses mencurigakan pada port TCP 22, 23, dan 3306 dari Dummy-Plug.
+
+### Penyelesaian
+File konfigurasi: `/root/tokyo3-core.sh`
+
+Konfigurasi menggabungkan aturan pembatasan ICMP dari soal 15 dengan aturan proteksi port.
+
+Alamat IP Dummy-Plug yang dibatasi adalah `10.72.4.51`.
+
+Aturan yang diterapkan:
+* Mempertahankan pembatasan ICMP menggunakan modul `limit`.
+* Mencatat aktivitas akses ke port TCP 22, 23, dan 3306 menggunakan target LOG dengan prefix `SCAN-NERV:`.
+* Menolak koneksi ke port tersebut menggunakan target REJECT dengan opsi `tcp-reset`.
+* Menjalankan layanan TCP pada port 80 dan 8080 agar dapat diuji dari perangkat lain.
+
+### Pengujian
+
+```bash
+# Pada Dummy-Plug
+nc -vz 10.72.4.106 22
+nc -vz 10.72.4.106 23
+nc -vz 10.72.4.106 3306
+nc -vz 10.72.4.106 80
+nc -vz 10.72.4.106 8080
+
+# Pada Lilith
+nc -vz 10.72.4.106 80
+nc -vz 10.72.4.106 8080
+
+# Pada Tokyo3-Core
+iptables -L INPUT -n -v
+```
+
+Pengujian dilakukan untuk memastikan akses Dummy-Plug terhadap port 22, 23, dan 3306 ditolak, sedangkan layanan port 80 dan 8080 tetap dapat diakses.
+
+**Bukti:**
+
+<img width="959" height="563" alt="16_Tokyo3-Core, Lilith, Dummy Plug" src="https://github.com/user-attachments/assets/b3c3bc31-e972-4990-8aa9-cbc5a21f974b" />
+
+
+---
+
+# Soal 17 – DNAT pada Router Fuyutsuki
+
+### Permasalahan
+Koneksi TCP dari Magi-Casper yang ditujukan ke Zeruel perlu dialihkan menuju Pen-Pen melalui konfigurasi Destination NAT (DNAT) pada router Fuyutsuki.
+
+### Penyelesaian
+File konfigurasi: `/root/fuyutsuki.sh`
+
+Konfigurasi menggunakan aturan DNAT pada chain PREROUTING. Paket TCP yang berasal dari Magi-Casper (`10.72.4.58`) dan ditujukan ke Zeruel (`10.72.4.82`) akan dialihkan menuju Pen-Pen (`10.72.3.194`).
+
+Aturan yang digunakan:
+
+```bash
+iptables -t nat -A PREROUTING -p tcp -s 10.72.4.58 -d 10.72.4.82 -j DNAT --to-destination 10.72.3.194
+```
+
+Layanan Netcat dijalankan pada port 9000 di Zeruel dan Pen-Pen untuk membuktikan bahwa koneksi yang ditujukan ke Zeruel diteruskan ke Pen-Pen.
+
+### Pengujian
+
+```bash
+# Pada Pen-Pen
+nc -l -p 9000
+
+# Pada Zeruel
+nc -l -p 9000
+
+# Pada Magi-Casper
+nc -v 10.72.4.82 9000
+
+# Pengujian konektivitas ke Zeruel
+ping -c 4 10.72.4.82
+
+# Pada Fuyutsuki
+iptables -t nat -L PREROUTING -n -v
+```
+
+Pengujian dilakukan dengan mengirimkan pesan dari Magi-Casper menuju alamat Zeruel pada port 9000. Pesan yang diterima pada Pen-Pen menunjukkan bahwa proses pengalihan tujuan berhasil dilakukan melalui DNAT.
+
+Ping ke Zeruel tetap berjalan karena aturan DNAT hanya diterapkan pada paket TCP.
+
+**Bukti:**
+
+<img width="959" height="581" alt="17_Fuyutsuki   Magi-Casper" src="https://github.com/user-attachments/assets/00524638-a0d6-46f1-9a50-ddc3da2f979e" />
+
+<img width="959" height="572" alt="17_Magi-Casper, Pen-Pen, Zeruel" src="https://github.com/user-attachments/assets/cf64b840-0583-4ad3-8ecb-e4c2d9e9be20" />
+
+
+---
+
+# Soal 18 – Pembatasan Akses Antar-Zona pada Shigeru
+
+### Permasalahan
+Router Shigeru perlu menerapkan pembatasan akses dari jaringan luar yang terhubung melalui Gendou. Hanya jaringan terminal dengan subnet `10.72.4.56/29` yang diperbolehkan mengirimkan ICMP Echo Request menuju jaringan di belakang Shigeru.
+
+### Penyelesaian
+File konfigurasi: `/root/shigeru.sh`
+
+Pembatasan dilakukan melalui chain FORWARD pada iptables.
+
+Aturan yang diterapkan:
+* Mengizinkan paket dengan status ESTABLISHED dan RELATED dari interface `eth0`.
+* Mengizinkan ICMP Echo Request dari subnet terminal `10.72.4.56/29`.
+* Menolak paket lain yang masuk melalui interface `eth0`.
+
+Dengan konfigurasi tersebut, akses dari jaringan terminal tetap dapat dilakukan, sedangkan akses dari jaringan lain yang masuk melalui Gendou dibatasi.
+
+### Pengujian
+
+```bash
+# Pada Casper
+ping -c 4 10.72.4.82
+
+# Pada Lilith
+ping -c 4 10.72.4.82
+
+# Pada Zeruel
+ping -c 4 10.72.4.74
+ping -c 4 8.8.8.8
+
+# Pada Shigeru
+iptables -L FORWARD -n -v
+```
+
+Pengujian dilakukan untuk memastikan jaringan terminal dapat mengakses Zeruel, sementara akses ICMP dari Lilith menuju Zeruel ditolak. Selain itu, koneksi dari jaringan internal menuju jaringan lain tetap diperiksa.
+
+**Bukti:**
+
+<img width="956" height="573" alt="18_Lilith   Zeruel" src="https://github.com/user-attachments/assets/18b3e528-e80a-4519-8b3e-51a439862968" />
+
+
+<img width="959" height="565" alt="18_shigeru   magi casper" src="https://github.com/user-attachments/assets/340554b4-78f0-406b-9ee1-d27e91a830e0" />
+
+
+---
+
+# Soal 19 – Isolasi Perangkat Armisael
+
+### Permasalahan
+Perangkat Armisael dengan alamat IP `10.72.4.83` dan MAC Address `02:42:96:f9:2b:00` perlu diisolasi dari jaringan. Pembatasan dilakukan agar perangkat tersebut tidak dapat berkomunikasi dengan perangkat lain maupun mengakses internet.
+
+### Penyelesaian
+Konfigurasi dilakukan pada dua perangkat, yaitu Shigeru dan Zeruel.
+
+**1. Shigeru**
+
+File konfigurasi: `/root/shigeru.sh`
+
+Aturan firewall ditambahkan untuk memblokir paket yang berasal dari atau ditujukan ke Armisael, baik berdasarkan alamat IP maupun MAC Address.
+
+Pembatasan diterapkan pada chain INPUT, OUTPUT, dan FORWARD agar komunikasi Armisael yang melewati router Shigeru dapat ditolak.
+
+**2. Zeruel**
+
+File konfigurasi: `/root/zeruel.sh`
+
+Aturan firewall diterapkan untuk menolak paket yang berasal dari Armisael berdasarkan alamat IP dan MAC Address, serta memblokir paket keluar yang ditujukan ke alamat IP Armisael.
+
+### Pengujian
+
+```bash
+# Pada Armisael
+ping -c 4 8.8.8.8
+ping -c 4 10.72.4.82
+ping -c 4 10.72.4.74
+
+# Pada Zeruel
+ping -c 4 8.8.8.8
+ping -c 4 10.72.4.74
+
+# Pada Zeruel
+iptables -L INPUT -n -v
+iptables -L OUTPUT -n -v
+
+# Pada Shigeru
+iptables -L INPUT -n -v
+iptables -L OUTPUT -n -v
+iptables -L FORWARD -n -v
+```
+
+Pengujian dilakukan untuk memastikan Armisael tidak dapat melakukan komunikasi ke internet maupun perangkat lain. Selanjutnya, konektivitas dari Zeruel menuju perangkat lain diperiksa untuk memastikan perangkat selain Armisael tetap dapat berkomunikasi.
+
+**Bukti:**
+
+<img width="957" height="599" alt="19_Armisael" src="https://github.com/user-attachments/assets/f49d43fd-a073-4e6d-8d51-8a391b24d271" />
+
+
+<img width="959" height="328" alt="19_Lilith" src="https://github.com/user-attachments/assets/9d67256d-f04d-4bfd-9e14-2c65ea3ed5f7" />
+
+
+<img width="959" height="560" alt="19_Shigeru" src="https://github.com/user-attachments/assets/dcc0bdc4-c541-4fdd-aa88-560eecc5277d" />
+
+
+<img width="959" height="567" alt="19_Zeruel" src="https://github.com/user-attachments/assets/cb3c5bdf-af22-47b3-b831-70730dbe339f" />
+
+
+---
+
+# Soal 20 – Pemulihan Konfigurasi Router
+
+### Permasalahan
+Konfigurasi firewall dan routing pada beberapa router perlu dipulihkan setelah dilakukan simulasi kerusakan. Pemulihan harus memastikan aturan firewall dan routing kembali sesuai konfigurasi sebelumnya serta dapat dijalankan berulang kali tanpa menghasilkan aturan duplikat.
+
+### Penyelesaian
+Pemulihan dilakukan pada tiga router, yaitu Shigeru, Fuyutsuki, dan Tokyo3-Core.
+
+**1. Shigeru**
+
+File konfigurasi:
+* `/root/shigeru.rules`
+* `/root/shigeru.sh`
+
+File `shigeru.rules` digunakan untuk menyimpan konfigurasi firewall menggunakan `iptables-save`.
+
+File `shigeru.sh` digunakan untuk mengembalikan IP forwarding dan konfigurasi routing:
+
+```bash
+sysctl -w net.ipv4.ip_forward=1 >/dev/null
+ip route replace default via 10.72.4.157 dev eth0
+ip route replace 10.72.4.88/29 via 10.72.4.162 dev eth2
+```
+
+**2. Fuyutsuki**
+
+File konfigurasi:
+* `/root/fuyutsuki.rules`
+* `/root/fuyutsuki_rute.sh`
+
+Konfigurasi routing yang digunakan:
+
+```bash
+sysctl -w net.ipv4.ip_forward=1 >/dev/null
+ip route replace default via 10.72.4.145 dev eth0
+ip route replace 10.72.3.192/27 via 10.72.4.126 dev eth2
+ip route replace 10.72.4.72/29 via 10.72.4.154 dev eth3
+```
+
+**3. Tokyo3-Core**
+
+File konfigurasi:
+* `/root/tokyo3-core.rules`
+* `/root/tokyo3-core.sh`
+
+Konfigurasi routing yang digunakan:
+
+```bash
+ip route replace default via 10.72.4.105 dev eth0
+```
+
+Konfigurasi firewall disimpan menggunakan `iptables-save` dan dipulihkan menggunakan `iptables-restore`. Sementara itu, konfigurasi routing dikembalikan menggunakan perintah `ip route replace`.
+
+### Pengujian
+
+Pengujian dilakukan dengan menghapus aturan firewall dan routing yang telah dikonfigurasi, kemudian menjalankan kembali proses pemulihan.
+
+```bash
+# Menyimpan konfigurasi firewall
+iptables-save > /root/shigeru.rules
+iptables-save > /root/fuyutsuki.rules
+iptables-save > /root/tokyo3-core.rules
+
+# Memulihkan firewall
+iptables-restore < /root/shigeru.rules
+iptables-restore < /root/fuyutsuki.rules
+iptables-restore < /root/tokyo3-core.rules
+
+# Menjalankan script routing masing-masing router
+bash /root/shigeru.sh
+bash /root/fuyutsuki_rute.sh
+bash /root/tokyo3-core.sh
+
+# Memeriksa konfigurasi
+iptables -S
+iptables -t nat -S
+ip route
+```
+
+Proses pemulihan dijalankan sebanyak dua kali untuk memastikan konfigurasi dapat diterapkan kembali tanpa menambahkan aturan atau rute duplikat.
+
+**Bukti:**
+
+
+<img width="943" height="209" alt="20_Fuyutsuki Berhasil" src="https://github.com/user-attachments/assets/d8ae4948-084a-4cd9-b557-5e94dbffd8be" />
+
+
+<img width="959" height="157" alt="20_Shigeru berhasil" src="https://github.com/user-attachments/assets/f8dec35d-6e28-4f3b-82e7-93689062065a" />
+
+
+<img width="759" height="112" alt="20_Tokyo3-Core Berhasil" src="https://github.com/user-attachments/assets/f01b6a35-bde2-47d5-ba75-e06b4470ee71" />
+
+
+
+
